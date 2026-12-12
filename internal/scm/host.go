@@ -405,6 +405,13 @@ type PRBaseBranchReader interface {
 	GetPRBaseBranch(ctx context.Context, pr *PR) (string, error)
 }
 
+// PRCheckTargetReader reads a PR's published head and target branch in one
+// forge snapshot. Providers implementing it must scope GetChecks to the
+// exact published commit and record the checked SHA in pr.HeadSHA.
+type PRCheckTargetReader interface {
+	GetPRCheckTarget(ctx context.Context, pr *PR) (headSHA, baseBranch string, err error)
+}
+
 // PRBaseRetargeter is implemented by providers that can change an existing
 // PR's target branch. The PR step uses it when a per-run --base-branch override
 // disagrees with the live forge base of an already-open PR. A host that does

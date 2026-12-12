@@ -207,9 +207,16 @@ func (s *CIStep) VerifyApprovalOverride(sctx *pipeline.StepContext) (string, err
 	if err != nil {
 		return fmt.Sprintf("could not verify live CI state: %v", err), nil
 	}
-	checks, err := host.GetChecks(ctx, &scm.PR{Number: prNumber, URL: prURL})
+	pr := &scm.PR{Number: prNumber, URL: prURL}
+	if len(requiredCICheckPolicy(sctx.Config)) != 0 {
+		pr.HeadSHA = sctx.Run.HeadSHA
+	}
+	checks, err := host.GetChecks(ctx, pr)
 	if err != nil {
 		return fmt.Sprintf("could not verify live CI state: %v", err), nil
+	}
+	if reason := requiredCIWaitingReason(ctx, host, pr, requiredCICheckPolicy(sctx.Config), checks); reason != "" {
+		return fmt.Sprintf("live checks for %s: %s", prURL, reason), nil
 	}
 	if allChecksPassed(checks) {
 		return "", nil
@@ -404,6 +411,8 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 	timeoutAnchor := started
 	lastBaseTip := ""
 	mergeabilityBlockedReason := ""
+	requiredWait := ""
+	checkPolicy := requiredCICheckPolicy(sctx.Config)
 	var timeoutFailingChecks []scm.CheckTarget
 	timeoutMergeConflict := false
 	lastMonitorLog := ""
@@ -416,7 +425,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		} else if mergeabilityBlockedReason != "" {
 			outcome = ciMergeabilityOutcome("mergeability check timed out", mergeabilityBlockedReason)
 		} else {
-			outcome = ciMonitoringTimeoutOutcome()
+			outcome = ciMonitoringTimeoutOutcome(requiredWait)
 		}
 		return ciTerminalRepairOutcome(outcome, Findings{}, sctx.DeferredFindings), nil
 	}
@@ -531,6 +540,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		}
 
 		// Check CI status - wait for all checks to complete before escalating
+		requiredWait = ""
 		pr.HeadSHA = sctx.Run.HeadSHA
 		checks, err := host.GetChecks(ctx, pr)
 		if err != nil {
@@ -566,6 +576,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			// conclusive pass, failure, or skip must keep the PR non-ready. This
 			// includes cancelled, held, and unknown provider states.
 			readinessPending := hasPendingChecks(checks) || hasUnresolvedChecks(checks)
+			requiredWait = requiredCIWaitingReason(ctx, host, pr, checkPolicy, checks)
 			failing := failingCheckNames(checks)
 
 			// A rerun the provider has answered is no longer outstanding. This
@@ -720,6 +731,8 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					// Applies even when no_ci is declared: registered checks are
 					// never waived.
 					lastMonitorLog = logCIMonitorStatus(sctx, ciWaitingMessage(checks), lastMonitorLog)
+				case requiredWait != "":
+					lastMonitorLog = logCIMonitorStatus(sctx, requiredWait, lastMonitorLog)
 				case len(checks) == 0:
 					// Empty forge results are ready ONLY with positive durable
 					// evidence from trusted default-branch config (no_ci: true).
@@ -748,6 +761,44 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 			return nil, err
 		}
 	}
+}
+
+func requiredCICheckPolicy(cfg *config.Config) map[string][]string {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.CI.RequiredChecksByBase
+}
+
+func requiredCIWaitingReason(ctx context.Context, host scm.Host, pr *scm.PR, policy map[string][]string, checks []scm.Check) string {
+	if len(policy) == 0 {
+		return ""
+	}
+	reader, ok := host.(scm.PRCheckTargetReader)
+	if !ok {
+		return "waiting for required CI: provider cannot verify exact-head checks and target branch"
+	}
+	if pr.HeadSHA == "" {
+		return "waiting for required CI: current published head is unverified"
+	}
+	// Re-read head and base together after GetChecks so a head change between
+	// the check read and target lookup cannot certify stale results.
+	currentHead, base, err := reader.GetPRCheckTarget(ctx, pr)
+	if err != nil || base == "" {
+		return "waiting for required CI: PR target branch is unverified"
+	}
+	if currentHead != pr.HeadSHA {
+		return "waiting for required CI: current published head is unverified"
+	}
+	required, ok := policy[base]
+	if !ok || len(required) == 0 {
+		return fmt.Sprintf("waiting for required CI: target branch %q has no configured check set", base)
+	}
+	unresolved := requiredChecksNotPassed(checks, required)
+	if len(unresolved) != 0 {
+		return fmt.Sprintf("waiting for required CI on %s: %s", base, strings.Join(unresolved, ", "))
+	}
+	return ""
 }
 
 // ciWaitingMessage names what the monitor is waiting for when no check has

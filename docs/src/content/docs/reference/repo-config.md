@@ -627,6 +627,19 @@ The CI step reports each settled failure as an `auto-fix` finding and the shared
 
 Legacy alias: `auto_fix.babysit`.
 
+### ci.required_checks_by_base
+
+For GitHub, map each PR target branch to the check names that must pass before CI readiness is reported. Define the policy in the trusted default branch's `.no-mistakes.yaml`.
+
+```yaml
+ci:
+  required_checks_by_base:
+    main: [CI Summary, secret-scan]
+    dev: [CI Summary, secret-scan]
+```
+
+Each configured check must pass on the current published PR head. Missing, pending, skipped, and failed required checks keep the CI monitor unready. When this policy is configured, an unknown target, an unlisted target, an unverifiable head or an unsupported forge also keeps it unready. A repository using batch CI can therefore wait for the scheduled batch while ordinary push checks run. Readiness does not schedule workflows or merge the PR. GitHub's branch protection and the existing monitor lifecycle still apply.
+
 ### ci.rerun_transient
 
 How many times the CI step may re-run a single provider-attributed check before that check reaches an approval gate.

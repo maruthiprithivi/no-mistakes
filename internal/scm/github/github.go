@@ -435,6 +435,30 @@ func (h *Host) GetPRBaseBranch(ctx context.Context, pr *scm.PR) (string, error) 
 	return strings.TrimSpace(string(out)), nil
 }
 
+func (h *Host) GetPRCheckTarget(ctx context.Context, pr *scm.PR) (string, string, error) {
+	selector, err := prSelector(pr)
+	if err != nil {
+		return "", "", err
+	}
+	args := append([]string{"pr", "view", selector}, h.repoArgs()...)
+	args = append(args, "--json", "headRefOid,baseRefName")
+	out, err := h.cmd(ctx, "gh", args...).Output()
+	if err != nil {
+		return "", "", fmt.Errorf("gh pr view check target: %w", err)
+	}
+	var target struct {
+		HeadSHA    string `json:"headRefOid"`
+		BaseBranch string `json:"baseRefName"`
+	}
+	if err := json.Unmarshal(out, &target); err != nil {
+		return "", "", fmt.Errorf("parse GitHub PR check target: %w", err)
+	}
+	if target.HeadSHA == "" || target.BaseBranch == "" {
+		return "", "", errors.New("GitHub PR check target did not include a head and base")
+	}
+	return target.HeadSHA, target.BaseBranch, nil
+}
+
 func (h *Host) GetChecks(ctx context.Context, pr *scm.PR) ([]scm.Check, error) {
 	selector, err := prSelector(pr)
 	if err != nil {

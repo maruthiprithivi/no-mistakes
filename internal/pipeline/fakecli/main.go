@@ -496,6 +496,17 @@ func fakeCIGHReconcileHandler(args []string) {
 }
 
 func fakeGHHandlePRContentCommands(args []string, joined string) {
+	if strings.Contains(joined, "pr view") && strings.Contains(joined, "--json headRefOid,baseRefName") {
+		base := os.Getenv("FAKE_CLI_PR_BASE")
+		if base == "" {
+			base = "dev"
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{
+			"headRefOid":  fakePRHeadSHA(),
+			"baseRefName": base,
+		})
+		os.Exit(0)
+	}
 	if strings.Contains(joined, "pr view") && strings.Contains(joined, "--json title,body") {
 		if raw, ok := os.LookupEnv("FAKE_CLI_PR_CONTENT_JSON"); ok {
 			fmt.Println(raw)

@@ -134,3 +134,17 @@ func TestCIStep_VerifyApprovalOverride_EmptyChecks(t *testing.T) {
 		t.Fatal("unresolved = \"\", want a fail-closed reason when the PR reports no checks at all")
 	}
 }
+
+func TestCIStep_VerifyApprovalOverrideReportsMissingRequiredCheck(t *testing.T) {
+	prURL := "https://github.com/test/repo/pull/3689"
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	sctx := newTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Env = fakeCIGH(t, "OPEN", `[{"name":"secret-scan","state":"SUCCESS","bucket":"pass"}]`)
+	sctx.Run.PRURL = &prURL
+	sctx.Run.HeadSHA = headSHA
+	sctx.Config.CI.RequiredChecksByBase = map[string][]string{"dev": {"secret-scan", "CI Summary"}}
+	reason, err := (&CIStep{}).VerifyApprovalOverride(sctx)
+	if err != nil || !strings.Contains(reason, "waiting for required CI on dev: CI Summary") {
+		t.Fatalf("override check: reason=%q err=%v", reason, err)
+	}
+}
