@@ -93,6 +93,24 @@ func allChecksPassed(checks []scm.Check) bool {
 	return true
 }
 
+// requiredChecksNotPassed includes absent checks and requires every current
+// observation with a required name to pass. A passing duplicate must not hide
+// a required result that failed, was skipped, or has yet to finish.
+func requiredChecksNotPassed(checks []scm.Check, required []string) []string {
+	observed := make(map[string]bool, len(checks))
+	for _, check := range checks {
+		passed, found := observed[check.Name]
+		observed[check.Name] = check.Bucket == scm.CheckBucketPass && (!found || passed)
+	}
+	var unresolved []string
+	for _, name := range required {
+		if !observed[name] {
+			unresolved = append(unresolved, name)
+		}
+	}
+	return unresolved
+}
+
 // failingCheckNames returns the names of failing checks.
 func failingCheckNames(checks []scm.Check) []string {
 	var names []string
@@ -427,7 +445,10 @@ func ciMergeabilityOutcome(summary, description string) *pipeline.StepOutcome {
 	}
 }
 
-func ciMonitoringTimeoutOutcome() *pipeline.StepOutcome {
+func ciMonitoringTimeoutOutcome(requiredWait string) *pipeline.StepOutcome {
+	if requiredWait != "" {
+		return ciMergeabilityOutcome("required CI did not become ready before timeout", requiredWait)
+	}
 	findings := Findings{
 		Summary: "CI monitoring timed out before PR was merged or closed",
 		Items: []Finding{{

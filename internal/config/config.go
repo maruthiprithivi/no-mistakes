@@ -599,11 +599,14 @@ type CIRaw struct {
 	// RevalidateRepairs is a pointer so an explicit `false` in a repository's
 	// config can override a global `true`, which a plain bool could not
 	// express (it would be indistinguishable from "not set").
-	RevalidateRepairs *bool `yaml:"revalidate_repairs"`
+	RevalidateRepairs    *bool               `yaml:"revalidate_repairs"`
+	RequiredChecksByBase map[string][]string `yaml:"required_checks_by_base"`
 }
 
 // CI holds the resolved CI-step settings.
 type CI struct {
+	// RequiredChecksByBase is the trusted repository policy for exact-head CI readiness.
+	RequiredChecksByBase map[string][]string
 	// RerunTransient is how many times the CI step may re-run a single check
 	// the provider reported as cancelled - the one terminal outcome it
 	// attributes to itself rather than to the job - before that check reaches
@@ -2460,6 +2463,9 @@ func parseRepoConfig(data []byte) (*RepoConfig, error) {
 	if err := validateGates(cfg.Gates); err != nil {
 		return nil, fmt.Errorf("parse repo config: %w", err)
 	}
+	if err := validateRequiredChecksByBase(cfg.CI.RequiredChecksByBase); err != nil {
+		return nil, err
+	}
 	if err := validateRebaseRaw(cfg.Rebase); err != nil {
 		return nil, fmt.Errorf("parse repo config: %w", err)
 	}
@@ -3003,6 +3009,20 @@ func validateRebaseRaw(r RebaseRaw) error {
 	return fmt.Errorf("rebase.strategy: %q is not a valid strategy (want %q or %q)", r.Strategy, RebaseStrategyRebase, RebaseStrategyMerge)
 }
 
+func validateRequiredChecksByBase(policy map[string][]string) error {
+	for base, names := range policy {
+		if base == "" || strings.TrimSpace(base) != base || len(names) == 0 {
+			return fmt.Errorf("ci.required_checks_by_base: base %q must be nonblank and list at least one check", base)
+		}
+		for _, name := range names {
+			if name == "" || strings.TrimSpace(name) != name {
+				return fmt.Errorf("ci.required_checks_by_base: base %q has invalid check name %q", base, name)
+			}
+		}
+	}
+	return nil
+}
+
 // applyCIOverrides applies non-nil raw values onto resolved defaults, clamping
 // the rerun budget into range: a negative value disables reruns rather than
 // inverting the bound, and anything above MaxCIRerunTransient is capped so a
@@ -3096,6 +3116,8 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 	// word on how many workflow runs their project is billed for.
 	applyCIOverrides(&ci, &global.CI)
 	applyCIOverrides(&ci, &repo.CI)
+	// CI protection is repository-specific and the effective repo block is trusted.
+	ci.RequiredChecksByBase = repo.CI.RequiredChecksByBase
 
 	// The repo value is trusted-only (EffectiveRepoConfig sourced it from the
 	// default branch), so a maintainer's chosen integration shape survives a

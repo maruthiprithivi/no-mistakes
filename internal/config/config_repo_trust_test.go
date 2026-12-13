@@ -694,3 +694,25 @@ func TestLoadRepoConfig_ReviewConversationRejectsANonBoolean(t *testing.T) {
 		t.Fatal("review.conversation: true did not parse as on")
 	}
 }
+
+func TestRequiredChecksByBaseComesFromTrustedRepo(t *testing.T) {
+	trusted, err := LoadRepoFromBytes([]byte("ci:\n  required_checks_by_base:\n    dev: [CI Summary, secret-scan]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushed, err := LoadRepoFromBytes([]byte("ci:\n  required_checks_by_base:\n    dev: [secret-scan]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Merge(&GlobalConfig{}, EffectiveRepoConfig(pushed, trusted, true)).CI.RequiredChecksByBase["dev"]
+	if len(got) != 2 || got[0] != "CI Summary" || got[1] != "secret-scan" {
+		t.Fatalf("effective required checks = %v, want trusted checks", got)
+	}
+	got = Merge(&GlobalConfig{}, EffectiveRepoConfig(pushed, nil, true)).CI.RequiredChecksByBase["dev"]
+	if len(got) != 0 {
+		t.Fatalf("pushed policy leaked without a trusted repo config: %v", got)
+	}
+	if _, err := LoadRepoFromBytes([]byte("ci:\n  required_checks_by_base:\n    dev: []\n")); err == nil {
+		t.Fatal("an explicitly empty required check set must be rejected")
+	}
+}

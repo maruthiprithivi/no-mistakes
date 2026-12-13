@@ -2823,3 +2823,54 @@ func TestCIStep_HeldWorkflowDoesNotDeferAGenuineFailureBesideIt(t *testing.T) {
 		t.Errorf("escalation did not name the maintainer-approval hold; logs: %v", logs)
 	}
 }
+
+func TestCIStep_RequiredBatchCheckControlsPersistedReadiness(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := stepstest.SetupGitRepo(t)
+	env := stepstest.FakeCIGHSequence(t, "OPEN", []string{
+		`[{"name":"secret-scan","state":"SUCCESS","bucket":"pass"}]`,
+		`[{"name":"secret-scan","state":"SUCCESS","bucket":"pass"},{"name":"CI Summary","state":"SUCCESS","bucket":"pass"}]`,
+		`[{"name":"secret-scan","state":"SUCCESS","bucket":"pass"},{"name":"CI Summary","state":"SKIPPED","bucket":"skipping"}]`,
+	})
+	sctx := stepstest.NewTestContextWithDBRecords(t, &stepstest.MockAgent{AgentName: "test"}, dir, baseSHA, headSHA, config.Commands{})
+	prURL := "https://github.com/test/repo/pull/3689"
+	sctx.Env = env
+	sctx.Run.PRURL = &prURL
+	sctx.Config.CITimeout = time.Minute
+	sctx.Config.CI.RequiredChecksByBase = map[string][]string{"dev": {"secret-scan", "CI Summary"}}
+	sctx.Config.NoCI = true
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sctx.Ctx = ctx
+	var logs []string
+	sctx.Log = func(message string) { logs = append(logs, message) }
+	wants := []bool{false, true, false}
+	poll := 0
+	step := (&steps.CIStep{}).SetBaseBranchTip(func(context.Context) (string, bool) {
+		return baseSHA, true
+	}).SetWaitForNextPoll(func(ctx context.Context, _ time.Duration) error {
+		run, err := sctx.DB.GetRun(sctx.Run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := run.CIReadyAt != nil; got != wants[poll] {
+			t.Fatalf("poll %d: CIReady = %v, want %v, logs=%v", poll+1, got, wants[poll], logs)
+		}
+		if !wants[poll] && !strings.Contains(strings.Join(logs, "\n"), "waiting for required CI on dev: CI Summary") {
+			t.Fatalf("missing required check was not reported, logs=%v", logs)
+		}
+		poll++
+		if poll == len(wants) {
+			cancel()
+			return ctx.Err()
+		}
+		return nil
+	})
+	if _, err := step.Execute(sctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected continued open-PR monitoring, got %v; logs=%v", err, logs)
+	}
+	if poll != len(wants) {
+		t.Fatalf("observed %d polls, want %d", poll, len(wants))
+	}
+}
